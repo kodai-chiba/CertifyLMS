@@ -216,7 +216,6 @@ class SendMeetingRemindersCommandTest extends TestCase
                 'created_at' => now()->subDays(2),
             ]);
 
-        // 既存の部分配信履歴がある場合も、未送信チャンネルだけを送信する。
         MeetingReminderDelivery::query()->create([
             'meeting_id' => $meeting->id,
             'user_id' => $student->id,
@@ -252,7 +251,7 @@ class SendMeetingRemindersCommandTest extends TestCase
         $this->assertDatabaseCount('meeting_reminder_deliveries', 2);
     }
 
-    public function test_mail_failure_rolls_back_database_notification_and_delivery_records(): void
+    public function test_mail_failure_preserves_successful_database_notifications_and_delivery_records(): void
     {
         $this->travelTo(now()->startOfDay()->setTime(9, 0));
 
@@ -268,7 +267,6 @@ class SendMeetingRemindersCommandTest extends TestCase
                 'created_at' => now()->subDays(2),
             ]);
 
-        // 実際のdatabaseチャンネルを使用し、mailチャンネルのみ失敗させる。
         Notification::shouldReceive('send')
             ->andReturnUsing(function ($notifiable, $notification): void {
                 $channels = $notification->via($notifiable);
@@ -292,11 +290,23 @@ class SendMeetingRemindersCommandTest extends TestCase
             '--window' => 'eve',
         ])->assertExitCode(1);
 
-        $this->assertDatabaseCount('notifications', 0);
-        $this->assertDatabaseCount('meeting_reminder_deliveries', 0);
+        $this->assertDatabaseCount('notifications', 2);
+        $this->assertDatabaseCount('meeting_reminder_deliveries', 2);
+
+        foreach ([$student, $coach] as $user) {
+            $this->assertDatabaseHas('meeting_reminder_deliveries', [
+                'user_id' => $user->id,
+                'mail_sent_at' => null,
+            ]);
+
+            $this->assertDatabaseMissing('meeting_reminder_deliveries', [
+                'user_id' => $user->id,
+                'database_sent_at' => null,
+            ]);
+        }
     }
 
-    public function test_coach_notification_failure_rolls_back_student_delivery_records(): void
+    public function test_coach_notification_failure_preserves_student_delivery_records(): void
     {
         $this->travelTo(now()->startOfDay()->setTime(9, 0));
 
@@ -323,7 +333,15 @@ class SendMeetingRemindersCommandTest extends TestCase
             '--window' => 'eve',
         ])->assertExitCode(1);
 
-        $this->assertDatabaseCount('meeting_reminder_deliveries', 0);
+        $this->assertDatabaseCount('meeting_reminder_deliveries', 1);
+
+        $this->assertDatabaseHas('meeting_reminder_deliveries', [
+            'user_id' => $student->id,
+        ]);
+
+        $this->assertDatabaseMissing('meeting_reminder_deliveries', [
+            'user_id' => $coach->id,
+        ]);
     }
 
     public function test_eve_reminder_skips_meeting_booked_on_previous_day(): void
