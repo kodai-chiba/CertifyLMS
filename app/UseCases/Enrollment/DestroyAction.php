@@ -7,6 +7,7 @@ namespace App\UseCases\Enrollment;
 use App\Enums\EnrollmentStatus;
 use App\Exceptions\Enrollment\EnrollmentInvalidTransitionException;
 use App\Models\Enrollment;
+use App\Services\AdminDashboardCacheService;
 use App\Services\DefaultEnrollmentService;
 use Illuminate\Support\Facades\DB;
 
@@ -18,11 +19,14 @@ use Illuminate\Support\Facades\DB;
  * 紐づく個人学習目標は受講解除時に明示的に物理削除する。
  *
  * 当該 Enrollment が受講生のデフォルト資格だった場合は、他の learning|passed 残存件数で自動振替 / NULL リセット。
+ *
+ * 受講解除のコミット成功後、管理者ダッシュボードの集計キャッシュを無効化する。
  */
 final class DestroyAction
 {
     public function __construct(
         private readonly DefaultEnrollmentService $defaultEnrollmentService,
+        private readonly AdminDashboardCacheService $dashboardCache,
     ) {}
 
     /**
@@ -41,6 +45,8 @@ final class DestroyAction
             $enrollment->delete();
 
             $this->defaultEnrollmentService->resolveAfterStatusChange($user, $enrollment);
+
+            $this->dashboardCache->invalidate();
         });
     }
 }

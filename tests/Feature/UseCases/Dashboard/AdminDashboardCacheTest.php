@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace Tests\Feature\UseCases\Dashboard;
 
 use App\Enums\EnrollmentStatus;
+use App\Enums\UserStatus;
 use App\Models\Certification;
 use App\Models\Enrollment;
+use App\Models\MockExam;
+use App\Models\MockExamSession;
 use App\Models\User;
 use App\Services\EnrollmentStatusChangeService;
 use App\UseCases\Dashboard\FetchAdminDashboardAction;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 /**
@@ -20,6 +24,9 @@ use Tests\TestCase;
  * 全体 KPI と資格別修了率の 2 キーそれぞれについて、連続表示で集計が Cache::remember から
  * 再利用されること(重い集計を再実行しない)と、受講状態の遷移(EnrollmentStatusChangeService)で
  * 両キーが無効化され最新値に更新されること(片方の forget 漏れも検出する)を網羅する。
+ *
+ * TTL の設定値、実際の業務操作による無効化、およびトランザクションの
+ * コミット・ロールバック時のキャッシュ挙動も検証する。
  */
 class AdminDashboardCacheTest extends TestCase
 {
@@ -155,6 +162,444 @@ class AdminDashboardCacheTest extends TestCase
             0.5,
             $afterRate,
             '状態遷移後は修了率キャッシュも無効化され、最新の修了率(1/2)が返るはず',
+        );
+    }
+
+    public function test_both_caches_expire_after_configured_ttl(): void
+    {
+        config(['dashboard.admin_cache_ttl' => 60]);
+
+        $admin = User::factory()->admin()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        Enrollment::factory()->for($cert)->learning()->create();
+
+        $this->warmDashboardCaches($admin);
+
+        // 無効化経路を通さず DB を直接変更する
+        Enrollment::factory()->for($cert)->passed()->create();
+
+        try {
+            // TTL 経過前は両キャッシュが維持される
+            $this->travel(59)->seconds();
+
+            $this->assertDashboardCachesExist();
+
+            $before = app(FetchAdminDashboardAction::class)($admin);
+
+            $this->assertSame(0, $before->kpi['passed_count']);
+            $this->assertSame(
+                0.0,
+                $before->completionRateByCertification
+                    ->firstWhere('certification_id', $cert->id)['completion_rate'],
+            );
+
+            // TTL 経過後は両キャッシュが失効する
+            $this->travel(2)->seconds();
+
+            $this->assertDashboardCachesMissing();
+
+            $after = app(FetchAdminDashboardAction::class)($admin);
+
+            $this->assertSame(1, $after->kpi['learning_count']);
+            $this->assertSame(1, $after->kpi['passed_count']);
+            $this->assertSame(
+                0.5,
+                $after->completionRateByCertification
+                    ->firstWhere('certification_id', $cert->id)['completion_rate'],
+            );
+
+            $this->assertDashboardCachesExist();
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    public function test_both_caches_are_invalidated_on_enrollment_registration(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $student = User::factory()->student()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $this->warmDashboardCaches($admin);
+
+        $this->actingAs($student)->post(route('enrollments.store'), [
+            'certification_id' => $cert->id,
+            'exam_date' => now()->addMonth()->toDateString(),
+        ])->assertRedirect();
+
+        $this->assertDashboardCachesMissing();
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(1, $after->kpi['learning_count']);
+        $this->assertSame(1, $after->kpi['total']);
+        $this->assertSame(
+            0.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    public function test_both_caches_are_invalidated_on_receiving_certificate(): void
+    {
+        Storage::fake('private');
+
+        $admin = User::factory()->admin()->inProgress()->create();
+        $student = User::factory()->student()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $enrollment = Enrollment::factory()
+            ->for($student)
+            ->for($cert)
+            ->learning()
+            ->create();
+
+        $exam = MockExam::factory()
+            ->for($cert)
+            ->create(['is_published' => true]);
+
+        MockExamSession::factory()
+            ->for($enrollment)
+            ->for($exam)
+            ->create(['pass' => true]);
+
+        $this->warmDashboardCaches($admin);
+
+        $this->actingAs($student)->post(
+            route('enrollments.receiveCertificate', $enrollment),
+        )->assertRedirect(route('enrollments.show', $enrollment));
+
+        $this->assertSame(EnrollmentStatus::Passed, $enrollment->fresh()->status);
+        $this->assertDashboardCachesMissing();
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(0, $after->kpi['learning_count']);
+        $this->assertSame(1, $after->kpi['passed_count']);
+        $this->assertSame(
+            1.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    public function test_both_caches_are_invalidated_on_admin_failure_operation(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $enrollment = Enrollment::factory()
+            ->for($cert)
+            ->learning()
+            ->create();
+
+        $this->warmDashboardCaches($admin);
+
+        $this->actingAs($admin)->post(
+            route('admin.enrollments.fail', $enrollment),
+            ['reason' => '本人辞退'],
+        )->assertRedirect(route('enrollments.show', $enrollment));
+
+        $this->assertSame(EnrollmentStatus::Failed, $enrollment->fresh()->status);
+        $this->assertDashboardCachesMissing();
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(0, $after->kpi['learning_count']);
+        $this->assertSame(1, $after->kpi['failed_count']);
+        $this->assertSame(
+            0.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    public function test_both_caches_are_invalidated_on_enrollment_resume(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $student = User::factory()->student()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $enrollment = Enrollment::factory()
+            ->for($student)
+            ->for($cert)
+            ->failed()
+            ->create();
+
+        $this->warmDashboardCaches($admin);
+
+        $this->actingAs($student)->post(
+            route('enrollments.resume', $enrollment),
+        )->assertRedirect();
+
+        $this->assertSame(EnrollmentStatus::Learning, $enrollment->fresh()->status);
+        $this->assertDashboardCachesMissing();
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(1, $after->kpi['learning_count']);
+        $this->assertSame(0, $after->kpi['failed_count']);
+        $this->assertSame(
+            0.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    public function test_both_caches_are_invalidated_on_automatic_failure(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $expired = Enrollment::factory()
+            ->for($cert)
+            ->learning()
+            ->create(['exam_date' => now()->subDay()->toDateString()]);
+
+        $future = Enrollment::factory()
+            ->for($cert)
+            ->learning()
+            ->create(['exam_date' => now()->addDay()->toDateString()]);
+
+        $this->warmDashboardCaches($admin);
+
+        $this->artisan('enrollments:fail-expired')->assertExitCode(0);
+
+        $this->assertSame(EnrollmentStatus::Failed, $expired->fresh()->status);
+        $this->assertSame(EnrollmentStatus::Learning, $future->fresh()->status);
+        $this->assertDashboardCachesMissing();
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(1, $after->kpi['learning_count']);
+        $this->assertSame(1, $after->kpi['failed_count']);
+        $this->assertSame(
+            0.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    public function test_both_caches_are_invalidated_on_enrollment_destroy(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $student = User::factory()->student()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $enrollment = Enrollment::factory()
+            ->for($student)
+            ->for($cert)
+            ->learning()
+            ->create();
+
+        Enrollment::factory()->for($cert)->passed()->create();
+
+        $this->warmDashboardCaches($admin);
+
+        $this->actingAs($student)->delete(
+            route('enrollments.destroy', $enrollment),
+        )->assertRedirect(route('enrollments.index'));
+
+        $this->assertSoftDeleted('enrollments', ['id' => $enrollment->id]);
+        $this->assertDashboardCachesMissing();
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(0, $after->kpi['learning_count']);
+        $this->assertSame(1, $after->kpi['passed_count']);
+        $this->assertSame(1, $after->kpi['total']);
+        $this->assertSame(
+            1.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    public function test_both_caches_are_invalidated_on_user_withdrawal(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $student = User::factory()->student()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        Enrollment::factory()
+            ->for($student)
+            ->for($cert)
+            ->learning()
+            ->create();
+
+        $this->warmDashboardCaches($admin);
+
+        $this->actingAs($admin)->post(
+            route('admin.users.withdraw', $student),
+        )->assertRedirect(route('admin.users.index'));
+
+        $this->assertSoftDeleted($student);
+        $this->assertSame(
+            UserStatus::Withdrawn,
+            User::withTrashed()->findOrFail($student->id)->status,
+        );
+
+        // 退会時は既存の集計仕様を変更せず、両キャッシュの無効化を検証する
+        $this->assertDashboardCachesMissing();
+
+        app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertDashboardCachesExist();
+    }
+
+    public function test_both_caches_are_invalidated_only_after_transaction_commit(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $enrollment = Enrollment::factory()
+            ->for($cert)
+            ->learning()
+            ->create();
+
+        $this->warmDashboardCaches($admin);
+
+        // 管理者ダッシュボード以外のキャッシュには影響しないことも検証する
+        Cache::put('test:unrelated-cache', 'keep', 600);
+
+        DB::transaction(function () use ($admin, $enrollment): void {
+            $enrollment->update(['status' => EnrollmentStatus::Passed]);
+
+            app(EnrollmentStatusChangeService::class)->recordStatusChange(
+                $enrollment,
+                EnrollmentStatus::Learning,
+                EnrollmentStatus::Passed,
+                $admin,
+            );
+
+            // コミット前は既存キャッシュを維持する
+            $this->assertDashboardCachesExist();
+
+            $before = app(FetchAdminDashboardAction::class)($admin);
+
+            $this->assertSame(1, $before->kpi['learning_count']);
+            $this->assertSame(0, $before->kpi['passed_count']);
+        });
+
+        // コミット成功後に両キャッシュが無効化される
+        $this->assertDashboardCachesMissing();
+        $this->assertSame('keep', Cache::get('test:unrelated-cache'));
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(0, $after->kpi['learning_count']);
+        $this->assertSame(1, $after->kpi['passed_count']);
+        $this->assertSame(
+            1.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    public function test_both_caches_are_preserved_on_transaction_rollback(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $cert = Certification::factory()->published()->create();
+
+        $enrollment = Enrollment::factory()
+            ->for($cert)
+            ->learning()
+            ->create();
+
+        $this->warmDashboardCaches($admin);
+
+        $beforeKpi = Cache::get(config('dashboard.admin_kpi_cache_key'));
+        $beforeCompletionRate = Cache::get(config('dashboard.admin_completion_rate_cache_key'));
+
+        DB::beginTransaction();
+
+        try {
+            $enrollment->update(['status' => EnrollmentStatus::Passed]);
+
+            app(EnrollmentStatusChangeService::class)->recordStatusChange(
+                $enrollment,
+                EnrollmentStatus::Learning,
+                EnrollmentStatus::Passed,
+                $admin,
+            );
+
+            $this->assertDashboardCachesExist();
+        } finally {
+            DB::rollBack();
+        }
+
+        // ロールバック後も両キャッシュと元の集計値が維持される
+        $this->assertDashboardCachesExist();
+
+        $this->assertSame(
+            $beforeKpi,
+            Cache::get(config('dashboard.admin_kpi_cache_key')),
+        );
+        $this->assertEquals(
+            $beforeCompletionRate,
+            Cache::get(config('dashboard.admin_completion_rate_cache_key')),
+        );
+
+        $this->assertSame(EnrollmentStatus::Learning, $enrollment->fresh()->status);
+
+        $this->assertDatabaseMissing('enrollment_status_logs', [
+            'enrollment_id' => $enrollment->id,
+            'from_status' => EnrollmentStatus::Learning->value,
+            'to_status' => EnrollmentStatus::Passed->value,
+        ]);
+
+        // ロールバックした処理の afterCommit が後続トランザクションで実行されないことを検証する
+        DB::transaction(function (): void {
+            $this->assertDashboardCachesExist();
+        });
+
+        $this->assertDashboardCachesExist();
+
+        $after = app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertSame(1, $after->kpi['learning_count']);
+        $this->assertSame(0, $after->kpi['passed_count']);
+        $this->assertSame(
+            0.0,
+            $after->completionRateByCertification
+                ->firstWhere('certification_id', $cert->id)['completion_rate'],
+        );
+    }
+
+    private function warmDashboardCaches(User $admin): void
+    {
+        Cache::forget(config('dashboard.admin_kpi_cache_key'));
+        Cache::forget(config('dashboard.admin_completion_rate_cache_key'));
+
+        app(FetchAdminDashboardAction::class)($admin);
+
+        $this->assertDashboardCachesExist();
+    }
+
+    private function assertDashboardCachesExist(): void
+    {
+        $this->assertTrue(
+            Cache::has(config('dashboard.admin_kpi_cache_key')),
+            '管理者 KPI 集計キャッシュが存在するはず',
+        );
+
+        $this->assertTrue(
+            Cache::has(config('dashboard.admin_completion_rate_cache_key')),
+            '資格別修了率キャッシュが存在するはず',
+        );
+    }
+
+    private function assertDashboardCachesMissing(): void
+    {
+        $this->assertFalse(
+            Cache::has(config('dashboard.admin_kpi_cache_key')),
+            '管理者 KPI 集計キャッシュが無効化されているはず',
+        );
+
+        $this->assertFalse(
+            Cache::has(config('dashboard.admin_completion_rate_cache_key')),
+            '資格別修了率キャッシュが無効化されているはず',
         );
     }
 }

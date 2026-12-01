@@ -15,10 +15,16 @@ use App\Models\User;
  * 呼出側 Action がトランザクション内で recordStatusChange() を呼ぶ前提。
  * 本 Service 自体は DB::transaction() を持たない。
  *
+ * 状態遷移の記録後、管理者ダッシュボードの集計キャッシュを無効化する。
+ *
  * final 不採用: Mockery によるモック化を可能にするため。
  */
 class EnrollmentStatusChangeService
 {
+    public function __construct(
+        private readonly AdminDashboardCacheService $dashboardCache,
+    ) {}
+
     /**
      * @param Enrollment $enrollment 状態遷移する対象 Enrollment
      * @param ?EnrollmentStatus $fromStatus 遷移前ステータス
@@ -33,12 +39,16 @@ class EnrollmentStatusChangeService
         ?User $changedBy,
         ?string $reason = null,
     ): EnrollmentStatusLog {
-        return $enrollment->statusLogs()->create([
+        $log = $enrollment->statusLogs()->create([
             'from_status' => $fromStatus?->value,
             'to_status' => $toStatus->value,
             'changed_by_user_id' => $changedBy?->id,
             'changed_reason' => $reason,
             'changed_at' => now(),
         ]);
+
+        $this->dashboardCache->invalidate();
+
+        return $log;
     }
 }

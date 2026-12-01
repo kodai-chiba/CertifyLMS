@@ -10,6 +10,7 @@ use App\Exceptions\UserManagement\LastAdminWithdrawException;
 use App\Exceptions\UserManagement\UserAlreadyWithdrawnException;
 use App\Http\Controllers\UserController;
 use App\Models\User;
+use App\Services\AdminDashboardCacheService;
 use App\Services\UserStatusChangeService;
 use App\Services\UserWithdrawalService;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +22,7 @@ use Illuminate\Support\Facades\DB;
  * - 退会対象が admin ロールで、残存 admin が 0 になる場合は `LastAdminWithdrawException`(409) で拒否
  * - 上記ガード通過後、`UserStatusLog` 記録 → `UserWithdrawalService` で email リネーム + status=Withdrawn + soft delete
  * - 「強制退会」ボタンは admin 操作画面で `in_progress` / `graduated` の User のみ表示する設計(`invited` は招待取消経路に誘導)
+ * - 退会処理のコミット成功後、管理者ダッシュボードの集計キャッシュを無効化する
  *
  * @see UserController::withdraw()
  */
@@ -29,6 +31,7 @@ final class WithdrawAction
     public function __construct(
         private readonly UserStatusChangeService $statusChanger,
         private readonly UserWithdrawalService $withdrawalService,
+        private readonly AdminDashboardCacheService $dashboardCache,
     ) {}
 
     /**
@@ -52,6 +55,8 @@ final class WithdrawAction
             $this->statusChanger->record($user, UserStatus::Withdrawn, $admin, '管理者による退会');
 
             $this->withdrawalService->withdraw($user);
+
+            $this->dashboardCache->invalidate();
         });
     }
 
