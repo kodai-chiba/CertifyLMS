@@ -292,7 +292,7 @@ class StoreTest extends TestCase
         Bus::assertNothingDispatched();
     }
 
-    public function test_mail_failure_does_not_affect_announcement_creation_or_job_dispatch(): void
+    public function test_announcement_is_created_and_job_is_dispatched_before_delivery(): void
     {
         Bus::fake();
 

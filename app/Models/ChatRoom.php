@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Enums\UserRole;
 use Database\Factories\ChatRoomFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
@@ -17,6 +18,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * 1 Enrollment = 1 ChatRoom のグループ chat ルーム。
  *
  * 受講登録と同一トランザクション内で eager 生成され、参加者は ChatMember(受講生 + 担当コーチ集合)で管理する。
+ * 担当解除済みコーチの ChatMember は履歴保持のため残すが、アクセス対象からは除外する。
  * 状態遷移ロジックは持たない(status カラムなし)。
  *
  * 関連: Enrollment / ChatMember / ChatMessage
@@ -72,12 +74,24 @@ class ChatRoom extends Model
 
     /**
      * 指定 User が ChatMember として参加しているルームに絞り込む。
+     *
+     * コーチの場合は、現在も対象資格の担当コーチであることを必須とする。
+     * 担当解除後も ChatMember は保持するが、アクセス対象には含めない。
      */
     public function scopeForUser(Builder $query, User $user): Builder
     {
-        return $query->whereHas('members', function (Builder $q) use ($user): void {
+        $query->whereHas('members', function (Builder $q) use ($user): void {
             $q->where('user_id', $user->id);
         });
+
+        if ($user->role === UserRole::Coach) {
+            $query->whereHas(
+                'enrollment.certification',
+                fn (Builder $q) => $q->assignedTo($user),
+            );
+        }
+
+        return $query;
     }
 
     public function scopeOrderByLastMessage(Builder $query): Builder

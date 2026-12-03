@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Http\Chat;
 
+use App\Models\Certification;
 use App\Models\ChatMember;
 use App\Models\ChatMessage;
 use App\Models\ChatRoom;
 use App\Models\Enrollment;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -24,8 +26,25 @@ class ShowTest extends TestCase
         $student = User::factory()->student()->inProgress()->create();
         $coachA = User::factory()->coach()->inProgress()->create();
         $coachB = User::factory()->coach()->inProgress()->create();
+        $admin = User::factory()->admin()->inProgress()->create();
 
-        $enrollment = Enrollment::factory()->for($student)->create();
+        $certification = Certification::factory()->published()->create();
+
+        foreach ([$coachA, $coachB] as $coach) {
+            $certification->coaches()->attach($coach->id, [
+                'id' => (string) Str::ulid(),
+                'assigned_by_user_id' => $admin->id,
+                'assigned_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        $enrollment = Enrollment::factory()
+            ->for($student)
+            ->for($certification)
+            ->create();
+
         $room = ChatRoom::factory()->for($enrollment)->create();
 
         ChatMember::factory()->create(['chat_room_id' => $room->id, 'user_id' => $student->id]);
