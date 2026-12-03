@@ -82,7 +82,7 @@ class AnnouncementController extends Controller
 
         return redirect()
             ->route('admin.announcements.show', $announcement)
-            ->with('success', 'お知らせを配信しました。');
+            ->with('success', 'お知らせの配信を受け付けました。');
     }
 
     /**

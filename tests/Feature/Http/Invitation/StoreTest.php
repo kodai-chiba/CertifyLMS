@@ -16,7 +16,7 @@ use Tests\TestCase;
 
 /**
  * 管理者の招待発行 HTTP エンドポイント(`POST /admin/invitations`)の Feature テスト。
- * 認可(admin のみ) / FormRequest バリデーション / Plan 紐づけ + 招待メール送信までの統合動作を担保する。
+ * 認可(admin のみ) / FormRequest バリデーション / Plan 紐づけ + 招待メールのキュー投入までの統合動作を担保する。
  */
 class StoreTest extends TestCase
 {
@@ -76,6 +76,7 @@ class StoreTest extends TestCase
         $response->assertSessionHasErrors('plan_id');
         $this->assertDatabaseMissing('users', ['email' => 'coachwithplan@example.test']);
         Mail::assertNothingSent();
+        Mail::assertNothingQueued();
     }
 
     public function test_admin_can_issue_invitation_for_student_role(): void
@@ -118,6 +119,7 @@ class StoreTest extends TestCase
             'email' => 'wanna-be-admin@example.test',
         ]);
         Mail::assertNothingSent();
+        Mail::assertNothingQueued();
     }
 
     public function test_plan_id_is_required(): void
@@ -135,6 +137,7 @@ class StoreTest extends TestCase
         $response->assertSessionHasErrors('plan_id');
         $this->assertDatabaseMissing('users', ['email' => 'noplan@example.test']);
         Mail::assertNothingSent();
+        Mail::assertNothingQueued();
     }
 
     public function test_plan_id_must_exist(): void
@@ -153,6 +156,7 @@ class StoreTest extends TestCase
         $response->assertSessionHasErrors('plan_id');
         $this->assertDatabaseMissing('users', ['email' => 'badplan@example.test']);
         Mail::assertNothingSent();
+        Mail::assertNothingQueued();
     }
 
     public function test_draft_plan_id_is_rejected(): void
@@ -172,6 +176,7 @@ class StoreTest extends TestCase
         $response->assertSessionHasErrors('plan_id');
         $this->assertDatabaseMissing('users', ['email' => 'draft@example.test']);
         Mail::assertNothingSent();
+        Mail::assertNothingQueued();
     }
 
     public function test_archived_plan_id_is_rejected(): void
@@ -191,6 +196,7 @@ class StoreTest extends TestCase
         $response->assertSessionHasErrors('plan_id');
         $this->assertDatabaseMissing('users', ['email' => 'arch@example.test']);
         Mail::assertNothingSent();
+        Mail::assertNothingQueued();
     }
 
     public function test_dispatches_invitation_mail_and_inserts_status_log(): void
@@ -233,5 +239,6 @@ class StoreTest extends TestCase
 
         $response->assertForbidden();
         Mail::assertNothingSent();
+        Mail::assertNothingQueued();
     }
 }

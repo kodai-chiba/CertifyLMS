@@ -6,16 +6,13 @@ namespace Tests\Feature\Http\Announcement;
 
 use App\Enums\AnnouncementTargetType;
 use App\Enums\EnrollmentStatus;
+use App\Jobs\DispatchAnnouncementJob;
 use App\Models\Announcement;
 use App\Models\Certification;
 use App\Models\Enrollment;
 use App\Models\User;
-use App\Notifications\AdminAnnouncementNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Notifications\Channels\MailChannel;
-use Illuminate\Support\Facades\Notification;
-use Mockery;
-use RuntimeException;
+use Illuminate\Support\Facades\Bus;
 use Tests\TestCase;
 
 class StoreTest extends TestCase
@@ -38,7 +35,7 @@ class StoreTest extends TestCase
 
     public function test_admin_can_dispatch_to_all_active_students_only(): void
     {
-        Notification::fake();
+        Bus::fake();
 
         $admin = User::factory()->admin()->create();
         $firstStudent = User::factory()->student()->inProgress()->create();
@@ -52,27 +49,39 @@ class StoreTest extends TestCase
 
         $announcement = Announcement::query()->sole();
 
-        $this->assertSame(2, $announcement->dispatched_count);
+        $this->assertSame(0, $announcement->dispatched_count);
         $this->assertSame($admin->id, $announcement->created_by);
         $this->assertSame(AnnouncementTargetType::AllStudents, $announcement->target_type);
-        $this->assertNotNull($announcement->dispatched_at);
+        $this->assertNull($announcement->dispatched_at);
 
-        Notification::assertSentTo(
-            [$firstStudent, $secondStudent],
-            AdminAnnouncementNotification::class
-        );
+        $this->assertDatabaseCount('announcement_deliveries', 2);
 
-        Notification::assertNotSentTo(
-            [$graduatedStudent, $coach, $admin],
-            AdminAnnouncementNotification::class
-        );
+        $this->assertDatabaseHas('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $firstStudent->id,
+        ]);
 
-        Notification::assertCount(2);
+        $this->assertDatabaseHas('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $secondStudent->id,
+        ]);
+
+        $this->assertDatabaseMissing('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $graduatedStudent->id,
+        ]);
+
+        $this->assertDatabaseMissing('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $coach->id,
+        ]);
+
+        Bus::assertDispatchedTimes(DispatchAnnouncementJob::class, 1);
     }
 
     public function test_admin_can_dispatch_to_students_enrolled_in_selected_certification_only(): void
     {
-        Notification::fake();
+        Bus::fake();
 
         $admin = User::factory()->admin()->create();
 
@@ -107,22 +116,33 @@ class StoreTest extends TestCase
 
         $announcement = Announcement::query()->sole();
 
-        $this->assertSame(1, $announcement->dispatched_count);
+        $this->assertSame(0, $announcement->dispatched_count);
+        $this->assertNull($announcement->dispatched_at);
         $this->assertSame($targetCertification->id, $announcement->target_certification_id);
 
-        Notification::assertSentTo($targetStudent, AdminAnnouncementNotification::class);
+        $this->assertDatabaseCount('announcement_deliveries', 1);
 
-        Notification::assertNotSentTo(
-            [$otherStudent, $graduatedStudent],
-            AdminAnnouncementNotification::class
-        );
+        $this->assertDatabaseHas('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $targetStudent->id,
+        ]);
 
-        Notification::assertCount(1);
+        $this->assertDatabaseMissing('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $otherStudent->id,
+        ]);
+
+        $this->assertDatabaseMissing('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $graduatedStudent->id,
+        ]);
+
+        Bus::assertDispatchedTimes(DispatchAnnouncementJob::class, 1);
     }
 
     public function test_certification_dispatch_excludes_passed_and_failed_enrollments(): void
     {
-        Notification::fake();
+        Bus::fake();
 
         $admin = User::factory()->admin()->create();
         $certification = Certification::factory()->published()->create();
@@ -158,24 +178,31 @@ class StoreTest extends TestCase
 
         $announcement = Announcement::query()->sole();
 
-        $this->assertSame(1, $announcement->dispatched_count);
+        $this->assertSame(0, $announcement->dispatched_count);
+        $this->assertNull($announcement->dispatched_at);
+        $this->assertDatabaseCount('announcement_deliveries', 1);
 
-        Notification::assertSentTo(
-            $learningStudent,
-            AdminAnnouncementNotification::class
-        );
+        $this->assertDatabaseHas('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $learningStudent->id,
+        ]);
 
-        Notification::assertNotSentTo(
-            [$passedStudent, $failedStudent],
-            AdminAnnouncementNotification::class
-        );
+        $this->assertDatabaseMissing('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $passedStudent->id,
+        ]);
 
-        Notification::assertCount(1);
+        $this->assertDatabaseMissing('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $failedStudent->id,
+        ]);
+
+        Bus::assertDispatchedTimes(DispatchAnnouncementJob::class, 1);
     }
 
     public function test_admin_can_dispatch_to_one_student_only(): void
     {
-        Notification::fake();
+        Bus::fake();
 
         $admin = User::factory()->admin()->create();
         $targetStudent = User::factory()->student()->inProgress()->create();
@@ -190,18 +217,28 @@ class StoreTest extends TestCase
 
         $announcement = Announcement::query()->sole();
 
-        $this->assertSame(1, $announcement->dispatched_count);
+        $this->assertSame(0, $announcement->dispatched_count);
+        $this->assertNull($announcement->dispatched_at);
         $this->assertSame($targetStudent->id, $announcement->target_user_id);
 
-        Notification::assertSentTo($targetStudent, AdminAnnouncementNotification::class);
-        Notification::assertNotSentTo($otherStudent, AdminAnnouncementNotification::class);
+        $this->assertDatabaseCount('announcement_deliveries', 1);
 
-        Notification::assertCount(1);
+        $this->assertDatabaseHas('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $targetStudent->id,
+        ]);
+
+        $this->assertDatabaseMissing('announcement_deliveries', [
+            'announcement_id' => $announcement->id,
+            'user_id' => $otherStudent->id,
+        ]);
+
+        Bus::assertDispatchedTimes(DispatchAnnouncementJob::class, 1);
     }
 
     public function test_draft_certification_cannot_be_selected(): void
     {
-        Notification::fake();
+        Bus::fake();
 
         $admin = User::factory()->admin()->create();
         $draftCertification = Certification::factory()->draft()->create();
@@ -214,13 +251,14 @@ class StoreTest extends TestCase
             ->assertSessionHasErrors('target_certification_id');
 
         $this->assertDatabaseCount('announcements', 0);
+        $this->assertDatabaseCount('announcement_deliveries', 0);
 
-        Notification::assertNothingSent();
+        Bus::assertNothingDispatched();
     }
 
     public function test_required_fields_are_validated(): void
     {
-        Notification::fake();
+        Bus::fake();
 
         $admin = User::factory()->admin()->create();
 
@@ -233,13 +271,14 @@ class StoreTest extends TestCase
             ->assertSessionHasErrors(['title', 'body', 'target_type']);
 
         $this->assertDatabaseCount('announcements', 0);
+        $this->assertDatabaseCount('announcement_deliveries', 0);
 
-        Notification::assertNothingSent();
+        Bus::assertNothingDispatched();
     }
 
     public function test_coach_cannot_dispatch_announcements(): void
     {
-        Notification::fake();
+        Bus::fake();
 
         $coach = User::factory()->coach()->create();
 
@@ -248,37 +287,32 @@ class StoreTest extends TestCase
             ->assertForbidden();
 
         $this->assertDatabaseCount('announcements', 0);
+        $this->assertDatabaseCount('announcement_deliveries', 0);
 
-        Notification::assertNothingSent();
+        Bus::assertNothingDispatched();
     }
 
-    public function test_mail_failure_rolls_back_announcement_and_database_notifications(): void
+    public function test_announcement_is_created_and_job_is_dispatched_before_delivery(): void
     {
+        Bus::fake();
+
         $admin = User::factory()->admin()->create();
         User::factory()->student()->inProgress()->create();
-
-        $mailChannel = Mockery::mock(MailChannel::class);
-
-        $mailChannel->shouldReceive('send')
-            ->once()
-            ->andThrow(new RuntimeException('SMTP connection failed'));
-
-        $this->app->instance(MailChannel::class, $mailChannel);
 
         $payload = $this->payload();
 
         $this->actingAs($admin)
-            ->from(route('admin.announcements.create'))
             ->post(route('admin.announcements.store'), $payload)
-            ->assertRedirect(route('admin.announcements.create'))
-            ->assertSessionHas(
-                'error',
-                'お知らせの配信に失敗しました。時間をおいて再度お試しください。'
-            )
-            ->assertSessionHas('_old_input.title', $payload['title'])
-            ->assertSessionMissing('success');
+            ->assertRedirect();
 
-        $this->assertDatabaseCount('announcements', 0);
-        $this->assertDatabaseCount('notifications', 0);
+        $announcement = Announcement::query()->sole();
+
+        $this->assertSame($payload['title'], $announcement->title);
+        $this->assertSame(0, $announcement->dispatched_count);
+        $this->assertNull($announcement->dispatched_at);
+
+        $this->assertDatabaseCount('announcement_deliveries', 1);
+
+        Bus::assertDispatchedTimes(DispatchAnnouncementJob::class, 1);
     }
 }

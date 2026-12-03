@@ -7,16 +7,47 @@ namespace App\Mail;
 use App\Models\Invitation;
 use App\Services\InvitationTokenService;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
 use Illuminate\Mail\Mailables\Envelope;
+use Illuminate\Mail\SentMessage;
 use Illuminate\Queue\SerializesModels;
 
-class InvitationMail extends Mailable
+class InvitationMail extends Mailable implements ShouldQueue
 {
     use Queueable, SerializesModels;
 
-    public function __construct(public Invitation $invitation) {}
+    public int $tries = 3;
+
+    public function __construct(public Invitation $invitation)
+    {
+        $this->afterCommit();
+    }
+
+    /**
+     * メール配信失敗時のリトライ間隔（秒）。
+     */
+    public function backoff(): array
+    {
+        return [10, 30];
+    }
+
+    /**
+     * 配信時点で無効になっている招待メールは送信しない。
+     */
+    public function send($mailer): ?SentMessage
+    {
+        $invitation = Invitation::find($this->invitation->id);
+
+        if ($invitation === null || ! $invitation->isUsable()) {
+            return null;
+        }
+
+        $this->invitation = $invitation;
+
+        return parent::send($mailer);
+    }
 
     public function envelope(): Envelope
     {

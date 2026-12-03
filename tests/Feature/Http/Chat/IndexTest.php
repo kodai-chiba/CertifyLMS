@@ -110,7 +110,22 @@ class IndexTest extends TestCase
     {
         $coach = User::factory()->coach()->inProgress()->create();
         $student = User::factory()->student()->inProgress()->create();
-        $enrollment = Enrollment::factory()->for($student)->create();
+        $admin = User::factory()->admin()->inProgress()->create();
+        $certification = Certification::factory()->published()->create();
+
+        $certification->coaches()->attach($coach->id, [
+            'id' => (string) Str::ulid(),
+            'assigned_by_user_id' => $admin->id,
+            'assigned_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $enrollment = Enrollment::factory()
+            ->for($student)
+            ->for($certification)
+            ->create();
+
         $room = ChatRoom::factory()
             ->for($enrollment)
             ->withMessageAt(Carbon::now()->subMinutes(5))
