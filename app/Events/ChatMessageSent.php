@@ -27,7 +27,16 @@ final class ChatMessageSent implements ShouldBroadcast
 {
     use Dispatchable, InteractsWithSockets, SerializesModels;
 
+    public int $tries = 3;
+
     public function __construct(public readonly ChatMessage $message) {}
+
+    /**
+     * リトライまでの待機時間（秒）。
+     *
+     * @var array<int, int>
+     */
+    public array $backoff = [10, 30];
 
     public function broadcastOn(): PrivateChannel
     {

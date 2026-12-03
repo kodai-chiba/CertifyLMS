@@ -12,6 +12,7 @@ use App\Models\MeetingReminderDelivery;
 use App\Models\User;
 use App\Notifications\MeetingReminderNotification;
 use Illuminate\Support\Facades\DB;
+use Throwable;
 
 final class SendMeetingReminderAction
 {
@@ -26,44 +27,88 @@ final class SendMeetingReminderAction
             throw new \InvalidArgumentException('不正な通知タイミングです。');
         }
 
-        return DB::transaction(function () use ($meeting, $window): int {
-            $lockedMeeting = Meeting::query()
-                ->whereKey($meeting->id)
-                ->lockForUpdate()
-                ->first();
+        $sentCount = 0;
+        $firstException = null;
 
-            if ($lockedMeeting === null || $lockedMeeting->status !== MeetingStatus::Reserved) {
-                return 0;
-            }
-
-            $sentCount = 0;
-
+        foreach ([
+            UserRole::Student,
+            UserRole::Coach,
+        ] as $role) {
             foreach ([
-                [$lockedMeeting->student_id, UserRole::Student],
-                [$lockedMeeting->coach_id, UserRole::Coach],
-            ] as [$userId, $role]) {
-                $sentCount += $this->sendToUser(
-                    meeting: $lockedMeeting,
-                    userId: $userId,
-                    role: $role,
-                    window: $window,
-                );
-            }
+                'database' => 'database_sent_at',
+                'mail' => 'mail_sent_at',
+            ] as $channel => $sentAtColumn) {
+                try {
+                    $sentCount += DB::transaction(function () use (
+                        $meeting,
+                        $window,
+                        $role,
+                        $channel,
+                        $sentAtColumn,
+                    ): int {
+                        $lockedMeeting = Meeting::query()
+                            ->whereKey($meeting->id)
+                            ->lockForUpdate()
+                            ->first();
 
-            return $sentCount;
-        });
+                        if (
+                            $lockedMeeting === null
+                            || $lockedMeeting->status !== MeetingStatus::Reserved
+                            || $lockedMeeting->scheduled_at->lte(now())
+                        ) {
+                            return 0;
+                        }
+
+                        // 日付をまたいだ場合は前日リマインダーを送信しない。
+                        if (
+                            $window === 'eve'
+                            && ! $lockedMeeting->scheduled_at->isTomorrow()
+                        ) {
+                            return 0;
+                        }
+
+                        $userId = match ($role) {
+                            UserRole::Student => $lockedMeeting->student_id,
+                            UserRole::Coach => $lockedMeeting->coach_id,
+                        };
+
+                        return $this->sendToUser(
+                            meeting: $lockedMeeting,
+                            userId: $userId,
+                            role: $role,
+                            window: $window,
+                            channel: $channel,
+                            sentAtColumn: $sentAtColumn,
+                        );
+                    });
+                } catch (Throwable $exception) {
+                    report($exception);
+
+                    $firstException ??= $exception;
+                }
+            }
+        }
+
+        // 他のチャネルへの配信を試行した後、Jobをリトライさせる。
+        if ($firstException !== null) {
+            throw $firstException;
+        }
+
+        return $sentCount;
     }
 
     /**
      * 通知先ごとの配信処理。
      *
-     * 呼び出し元のトランザクション内で実行する。
+     * 呼び出し元のチャネル単位のトランザクション内で実行する。
      */
     private function sendToUser(
         Meeting $meeting,
         string $userId,
         UserRole $role,
         string $window,
+        string $channel,
+        string $sentAtColumn,
     ): int {
         $user = User::query()
             ->whereKey($userId)
@@ -87,29 +132,20 @@ final class SendMeetingReminderAction
             ->lockForUpdate()
             ->firstOrFail();
 
-        $sentCount = 0;
-
-        foreach ([
-            'database' => 'database_sent_at',
-            'mail' => 'mail_sent_at',
-        ] as $channel => $sentAtColumn) {
-            if ($delivery->{$sentAtColumn} !== null) {
-                continue;
-            }
-
-            // 通知失敗時は例外を伝播させ、面談単位でロールバックする。
-            $user->notify(new MeetingReminderNotification(
-                meeting: $meeting,
-                window: $window,
-                channels: [$channel],
-            ));
-
-            $delivery->{$sentAtColumn} = now();
-            $delivery->save();
-
-            $sentCount++;
+        if ($delivery->{$sentAtColumn} !== null) {
+            return 0;
         }
 
-        return $sentCount;
+        // 通知失敗時は例外を伝播させ、該当チャネルのみロールバックする。
+        $user->notify(new MeetingReminderNotification(
+            meeting: $meeting,
+            window: $window,
+            channels: [$channel],
+        ));
+
+        $delivery->{$sentAtColumn} = now();
+        $delivery->save();
+
+        return 1;
     }
 }

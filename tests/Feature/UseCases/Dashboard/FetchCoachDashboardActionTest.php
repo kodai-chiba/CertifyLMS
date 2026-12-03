@@ -7,6 +7,9 @@ namespace Tests\Feature\UseCases\Dashboard;
 use App\Enums\EnrollmentStatus;
 use App\Enums\MeetingStatus;
 use App\Models\Certification;
+use App\Models\ChatMember;
+use App\Models\ChatMessage;
+use App\Models\ChatRoom;
 use App\Models\Enrollment;
 use App\Models\LearningSession;
 use App\Models\Meeting;
@@ -15,6 +18,7 @@ use App\Services\ChatUnreadCountService;
 use App\UseCases\Dashboard\FetchCoachDashboardAction;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Mockery;
 use Tests\TestCase;
@@ -165,6 +169,93 @@ class FetchCoachDashboardActionTest extends TestCase
         $vm = app(FetchCoachDashboardAction::class)($coach);
 
         $this->assertSame(7, $vm->unreadChatCount);
+    }
+
+    public function test_unread_chat_count_excludes_rooms_after_coach_assignment_is_removed(): void
+    {
+        $coach = User::factory()->coach()->inProgress()->create();
+        $student = User::factory()->student()->inProgress()->create();
+
+        $certificationA = Certification::factory()->published()->create();
+        $certificationB = Certification::factory()->published()->create();
+
+        $this->attachCoach($certificationA, $coach);
+        $this->attachCoach($certificationB, $coach);
+
+        $enrollmentA = Enrollment::factory()
+            ->for($certificationA)
+            ->for($student)
+            ->learning()
+            ->create();
+
+        $enrollmentB = Enrollment::factory()
+            ->for($certificationB)
+            ->for($student)
+            ->learning()
+            ->create();
+
+        $roomA = ChatRoom::factory()
+            ->for($enrollmentA)
+            ->withMessageAt(now()->subMinutes(5))
+            ->create();
+
+        $roomB = ChatRoom::factory()
+            ->for($enrollmentB)
+            ->withMessageAt(now()->subMinutes(10))
+            ->create();
+
+        foreach ([$roomA, $roomB] as $room) {
+            ChatMember::factory()->create([
+                'chat_room_id' => $room->id,
+                'user_id' => $coach->id,
+                'last_read_at' => null,
+            ]);
+
+            ChatMessage::factory()->create([
+                'chat_room_id' => $room->id,
+                'sender_user_id' => $student->id,
+            ]);
+        }
+
+        // 担当解除前は両方の資格の未読チャットが集計される。
+        $before = app(FetchCoachDashboardAction::class)($coach);
+
+        $this->assertSame(2, $before->unreadChatCount);
+
+        // 資格 A の担当割当のみ解除する。
+        $detachedCount = DB::table('certification_coach_assignments')
+            ->where('certification_id', $certificationA->id)
+            ->where('user_id', $coach->id)
+            ->whereNull('unassigned_at')
+            ->update([
+                'unassigned_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        $this->assertSame(1, $detachedCount);
+
+        // 担当解除後は資格 B の未読チャットのみ集計される。
+        $after = app(FetchCoachDashboardAction::class)($coach);
+
+        $this->assertSame(1, $after->unreadChatCount);
+
+        $this->assertCount(1, $after->assignedEnrollments);
+        $this->assertSame(
+            $enrollmentB->id,
+            $after->assignedEnrollments->first()->id,
+        );
+
+        // 担当解除後もチャット参加情報は保持される。
+        $this->assertDatabaseHas('chat_members', [
+            'chat_room_id' => $roomA->id,
+            'user_id' => $coach->id,
+        ]);
+
+        // 担当資格 B の未読チャットは引き続き取得できる。
+        $service = app(ChatUnreadCountService::class);
+
+        $this->assertSame(0, $service->messageCountInRoom($roomA, $coach));
+        $this->assertSame(1, $service->messageCountInRoom($roomB, $coach));
     }
 
     public function test_view_model_does_not_carry_v3_dropped_properties(): void

@@ -19,9 +19,23 @@ final class SyncChatMembersOnCoachAssignmentChanged implements ShouldQueue
 {
     public string $queue = 'database';
 
+    public bool $afterCommit = true;
+
+    public int $tries = 3;
+
     public function __construct(
         private readonly ChatMemberSyncService $sync,
     ) {}
+
+    /**
+     * リトライまでの待機時間（秒）。
+     *
+     * @return array<int, int>
+     */
+    public function backoff(): array
+    {
+        return [10, 30];
+    }
 
     public function handle(CertificationCoachAttached|CertificationCoachDetached $event): void
     {

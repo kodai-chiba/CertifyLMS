@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\UserRole;
 use App\Models\ChatMember;
 use App\Models\ChatMessage;
 use App\Models\ChatRoom;
@@ -16,6 +17,8 @@ use Illuminate\Support\Facades\DB;
  * グループ chat としての自然な「個人別既読」を実現するため、未読は全員共通ではなく
  * ログイン User 自身の last_read_at を起点に算出する。
  *
+ * 担当解除済みコーチの ChatRoom は未読件数の集計対象から除外する。
+ *
  * 一覧描画時にルーム別未読件数を attach する用途、サイドバーバッジで未読を含むルーム総数を出す用途の 2 つを担う。
  */
 class ChatUnreadCountService
@@ -24,12 +27,16 @@ class ChatUnreadCountService
      * 指定 ChatRoom 内で User が未読のメッセージ件数を返す。
      *
      * 「未読」= sender が User 以外、かつ created_at が User の last_read_at より新しい(or last_read_at が null)。
+     * 担当解除済みコーチの場合は 0 件を返す。
      */
     public function messageCountInRoom(ChatRoom $room, User $user): int
     {
         $member = ChatMember::query()
             ->where('chat_room_id', $room->id)
             ->where('user_id', $user->id)
+            ->when($user->role === UserRole::Coach, function ($q) use ($user): void {
+                $q->whereHas('chatRoom.enrollment.certification', fn ($certification) => $certification->assignedTo($user));
+            })
             ->first();
 
         if ($member === null) {
@@ -50,6 +57,7 @@ class ChatUnreadCountService
      *
      * room_id をキー、未読件数(0 以上)を値とした連想配列を返す。
      * rooms-pane の各ルーム行で O(1) ルックアップしてバッジ表示する用途で、N+1 を回避する。
+     * 担当解除済みコーチのルームは未読件数 0 とする。
      *
      * @param iterable<ChatRoom> $rooms
      *
@@ -67,6 +75,9 @@ class ChatUnreadCountService
         $members = ChatMember::query()
             ->whereIn('chat_room_id', $roomIds)
             ->where('user_id', $user->id)
+            ->when($user->role === UserRole::Coach, function ($q) use ($user): void {
+                $q->whereHas('chatRoom.enrollment.certification', fn ($certification) => $certification->assignedTo($user));
+            })
             ->get(['chat_room_id', 'last_read_at']);
 
         if ($members->isEmpty()) {
@@ -99,16 +110,14 @@ class ChatUnreadCountService
     }
 
     /**
-     * User が ChatMember として参加しているルームのうち、未読メッセージを 1 件以上含むルーム総数を返す。
+     * User が現在アクセス可能な参加ルームのうち、未読メッセージを 1 件以上含むルーム総数を返す。
      *
      * サイドバーバッジ `<x-badge>` に表示する整数 1 件分を生成する想定。0 件ならバッジ非表示。
      */
     public function roomCountForUser(User $user): int
     {
         return ChatRoom::query()
-            ->whereHas('members', function ($q) use ($user): void {
-                $q->where('user_id', $user->id);
-            })
+            ->forUser($user)
             ->whereExists(function ($q) use ($user): void {
                 $q->select(DB::raw(1))
                     ->from('chat_messages')

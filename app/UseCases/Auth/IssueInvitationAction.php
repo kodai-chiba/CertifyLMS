@@ -26,8 +26,8 @@ use Illuminate\Support\Facades\Mail;
 /**
  * 招待を発行するユースケース。受講生招待では Plan を起点に User を初期化し、コーチ招待では Plan を持たない User を作る。
  *
- * - 新規 email + 受講生: invited User INSERT(plan_id + max_meetings を Plan から複写) + UserStatusLog 記録 + UserPlanLog(assigned) + Invitation INSERT + Mail 送信
- * - 新規 email + コーチ: invited User INSERT(plan 関連カラムは NULL、max_meetings=0) + UserStatusLog 記録 + Invitation INSERT + Mail 送信(UserPlanLog は起票しない)
+ * - 新規 email + 受講生: invited User INSERT(plan_id + max_meetings を Plan から複写) + UserStatusLog 記録 + UserPlanLog(assigned) + Invitation INSERT + Mail キュー投入
+ * - 新規 email + コーチ: invited User INSERT(plan 関連カラムは NULL、max_meetings=0) + UserStatusLog 記録 + Invitation INSERT + Mail キュー投入(UserPlanLog は起票しない)
  * - 既存 invited User + pending 残存: force=false で例外、force=true で旧 pending を revoke して同 user_id に再発行
  * - 既存 invited User + pending 不在(期限切れ / revoked のみ): 既存 User を再利用して新 Invitation を発行(status 不変)
  * - 既存 in_progress / graduated User: EmailAlreadyRegisteredException
@@ -153,7 +153,8 @@ final class IssueInvitationAction
                 'status' => InvitationStatus::Pending->value,
             ]);
 
-            Mail::send(new InvitationMail($invitation));
+            // InvitationMail の afterCommit により、DB コミット成功後にキューへ投入する。
+            Mail::queue(new InvitationMail($invitation));
 
             return $invitation;
         });

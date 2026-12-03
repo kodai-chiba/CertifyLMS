@@ -7,10 +7,13 @@ namespace App\UseCases\Announcement;
 use App\Enums\AnnouncementTargetType;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
+use App\Jobs\DispatchAnnouncementJob;
 use App\Models\Announcement;
+use App\Models\AnnouncementDelivery;
 use App\Models\User;
-use App\Notifications\AdminAnnouncementNotification;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class DispatchAnnouncementAction
 {
@@ -55,18 +58,27 @@ class DispatchAnnouncementAction
                 'dispatched_at' => null,
             ]);
 
-            User::query()
-                ->whereKey($recipientIds)
-                ->chunkById(100, function ($users) use ($announcement): void {
-                    foreach ($users as $user) {
-                        $user->notify(new AdminAnnouncementNotification($announcement));
-                    }
-                });
+            // 配信操作時点の対象ユーザーを配信履歴として保持する。
+            foreach ($recipientIds->chunk(100) as $chunk) {
+                $now = now();
 
-            $announcement->update([
-                'dispatched_count' => $recipientIds->count(),
-                'dispatched_at' => now(),
-            ]);
+                $deliveries = $chunk->map(fn ($userId): array => [
+                    'id' => (string) Str::ulid(),
+                    'announcement_id' => $announcement->id,
+                    'user_id' => $userId,
+                    'database_sent_at' => null,
+                    'mail_sent_at' => null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ])->values()->all();
+
+                AnnouncementDelivery::query()->insert($deliveries);
+            }
+
+            // お知らせと配信対象者の登録完了後に配信Jobを実行する。
+            Bus::dispatch(new DispatchAnnouncementJob(
+                announcementId: $announcement->id,
+            ));
 
             return $announcement;
         });

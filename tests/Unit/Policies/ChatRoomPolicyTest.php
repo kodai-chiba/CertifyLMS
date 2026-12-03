@@ -11,6 +11,7 @@ use App\Models\Enrollment;
 use App\Models\User;
 use App\Policies\ChatRoomPolicy;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -77,5 +78,80 @@ class ChatRoomPolicyTest extends TestCase
             method_exists(ChatRoomPolicy::class, 'sendMessageForEnrollment'),
             'E-3 撤回: ChatRoom eager 生成で Enrollment ベース認可は不要',
         );
+    }
+
+    public function test_coach_requires_active_assignment_and_membership_to_view_and_send_messages(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $student = User::factory()->student()->inProgress()->create();
+        $coach = User::factory()->coach()->inProgress()->create();
+        $remainingCoach = User::factory()->coach()->inProgress()->create();
+        $certification = Certification::factory()->published()->create();
+
+        $certification->coaches()->attach($coach->id, [
+            'id' => (string) Str::ulid(),
+            'assigned_by_user_id' => $admin->id,
+            'assigned_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $certification->coaches()->attach($remainingCoach->id, [
+            'id' => (string) Str::ulid(),
+            'assigned_by_user_id' => $admin->id,
+            'assigned_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $enrollment = Enrollment::factory()
+            ->for($student)
+            ->for($certification)
+            ->create();
+
+        $room = ChatRoom::factory()->for($enrollment)->create();
+
+        $policy = new ChatRoomPolicy;
+
+        // 担当資格であっても、ChatMember 未登録の場合は閲覧・送信不可。
+        $this->assertFalse($policy->view($coach, $room->fresh()));
+        $this->assertFalse($policy->sendMessage($coach, $room->fresh()));
+
+        foreach ([$coach, $remainingCoach] as $member) {
+            ChatMember::factory()->create([
+                'chat_room_id' => $room->id,
+                'user_id' => $member->id,
+            ]);
+        }
+
+        // 現担当コーチかつ ChatMember 登録済みの場合は閲覧・送信可能。
+        $this->assertTrue($policy->view($coach, $room->fresh()));
+        $this->assertTrue($policy->sendMessage($coach, $room->fresh()));
+
+        // ChatMember を残したまま担当割当を解除する。
+        $detachedCount = DB::table('certification_coach_assignments')
+            ->where('certification_id', $certification->id)
+            ->where('user_id', $coach->id)
+            ->whereNull('unassigned_at')
+            ->update([
+                'unassigned_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        $this->assertSame(1, $detachedCount);
+
+        // 別の担当コーチが残っていても、担当解除済みコーチは閲覧・送信不可。
+        $this->assertFalse($policy->view($coach, $room->fresh()));
+        $this->assertFalse($policy->sendMessage($coach, $room->fresh()));
+
+        // 引き続き担当しているコーチの認可には影響しない。
+        $this->assertTrue($policy->view($remainingCoach, $room->fresh()));
+        $this->assertTrue($policy->sendMessage($remainingCoach, $room->fresh()));
+
+        // 担当解除後も過去の参加情報は保持される。
+        $this->assertDatabaseHas('chat_members', [
+            'chat_room_id' => $room->id,
+            'user_id' => $coach->id,
+        ]);
     }
 }
