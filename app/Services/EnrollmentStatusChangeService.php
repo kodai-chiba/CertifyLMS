@@ -15,7 +15,8 @@ use App\Models\User;
  * 呼出側 Action がトランザクション内で recordStatusChange() を呼ぶ前提。
  * 本 Service 自体は DB::transaction() を持たない。
  *
- * 状態遷移の記録後、管理者ダッシュボードの集計キャッシュを無効化する。
+ * 初回登録・合格・不合格の記録後、管理者ダッシュボードの集計キャッシュを無効化する。
+ * 学習再開など、その他の状態遷移は TTL によるキャッシュ更新とする。
  *
  * final 不採用: Mockery によるモック化を可能にするため。
  */
@@ -47,7 +48,13 @@ class EnrollmentStatusChangeService
             'changed_at' => now(),
         ]);
 
-        $this->dashboardCache->invalidate();
+        if (
+            ($fromStatus === null && $toStatus === EnrollmentStatus::Learning)
+            || $toStatus === EnrollmentStatus::Passed
+            || $toStatus === EnrollmentStatus::Failed
+        ) {
+            $this->dashboardCache->invalidate();
+        }
 
         return $log;
     }
