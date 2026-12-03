@@ -18,6 +18,8 @@ use Illuminate\Support\Facades\DB;
  * 紐づく個人学習目標は受講解除時に明示的に物理削除する。
  *
  * 当該 Enrollment が受講生のデフォルト資格だった場合は、他の learning|passed 残存件数で自動振替 / NULL リセット。
+ *
+ * 受講解除時は管理者ダッシュボードの集計キャッシュを即時無効化せず、TTL による更新とする。
  */
 final class DestroyAction
 {
