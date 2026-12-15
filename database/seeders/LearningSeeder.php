@@ -27,6 +27,7 @@ use Illuminate\Database\Seeder;
  *    SectionProgress を投入(進捗ゲージのバリエーション)+ 学習セッションを active / closed / autoClosed の
  *    3 状態で混在配置する。Schedule Command の auto-close 対象を再現するため `started_at` を 2 時間以上前にした
  *    open セッションを最低 1 件含める。
+ *    学習セッションは受講資格に所属する既存 Section に紐付け、Section が存在しない場合は生成しない。
  *
  * 依存順序: `UserSeeder` → `CertificationSeeder` → `EnrollmentSeeder` → `ContentSeeder` → 本 Seeder。
  */
@@ -72,18 +73,30 @@ final class LearningSeeder extends Seeder
             $ratio = 0.3 + ($index % 5) * 0.1;
             $this->seedSectionProgresses($enrollment, $ratio);
 
+            $sections = Section::query()
+                ->whereHas('chapter.part', fn ($q) => $q->where('certification_id', $enrollment->certification_id))
+                ->get();
+
+            if ($sections->isEmpty()) {
+                continue;
+            }
+
             $closed = max(2, $index % 5);
-            LearningSession::factory()
-                ->forUser($enrollment->user)
-                ->forEnrollment($enrollment)
-                ->count($closed)
-                ->closed(1800)
-                ->create();
+
+            for ($i = 0; $i < $closed; $i++) {
+                LearningSession::factory()
+                    ->forUser($enrollment->user)
+                    ->forEnrollment($enrollment)
+                    ->forSection($sections->random())
+                    ->closed(1800)
+                    ->create();
+            }
 
             if ($index % 3 === 0) {
                 LearningSession::factory()
                     ->forUser($enrollment->user)
                     ->forEnrollment($enrollment)
+                    ->forSection($sections->random())
                     ->autoClosed(3600)
                     ->create();
             }
@@ -92,6 +105,7 @@ final class LearningSeeder extends Seeder
                 LearningSession::factory()
                     ->forUser($enrollment->user)
                     ->forEnrollment($enrollment)
+                    ->forSection($sections->random())
                     ->state([
                         'started_at' => now()->subHours(3),
                         'ended_at' => null,

@@ -6,14 +6,16 @@ namespace Tests\Unit\Models;
 
 use App\Enums\MeetingPackStatus;
 use App\Models\MeetingPack;
+use App\Models\Payment;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 /**
  * MeetingPack モデルのリレーション・Scope・Cast を検証する Unit テスト。
- * 2 リレーション (createdBy / updatedBy) + 2 scope (published / ordered) +
- * 4 cast (status enum / meeting_count int / price int / sort_order int) を網羅する。
+ * リレーション (createdBy / updatedBy / payments) + 2 scope (published / ordered) +
+ * 4 cast (status enum / meeting_count int / price int / sort_order int) を検証する。
  * 追加面談 SKU マスタ。
  */
 class MeetingPackTest extends TestCase
@@ -31,6 +33,54 @@ class MeetingPackTest extends TestCase
 
         // Assert
         $this->assertTrue($creator->is($admin));
+    }
+
+    public function test_payments_relation_returns_only_related_payments(): void
+    {
+        // Arrange
+        $pack = MeetingPack::factory()->create();
+        $otherPack = MeetingPack::factory()->create();
+        $user = User::factory()->create();
+
+        $firstPayment = Payment::factory()->create([
+            'meeting_pack_id' => $pack->id,
+            'user_id' => $user->id,
+        ]);
+
+        $secondPayment = Payment::factory()->create([
+            'meeting_pack_id' => $pack->id,
+            'user_id' => $user->id,
+        ]);
+
+        $otherPayment = Payment::factory()->create([
+            'meeting_pack_id' => $otherPack->id,
+            'user_id' => $user->id,
+        ]);
+
+        // Act
+        $payments = $pack->payments;
+
+        // Assert
+        $this->assertCount(2, $payments);
+        $this->assertTrue($payments->contains($firstPayment));
+        $this->assertTrue($payments->contains($secondPayment));
+        $this->assertFalse($payments->contains($otherPayment));
+    }
+
+    public function test_payments_relation_returns_empty_collection_when_no_payments_exist(): void
+    {
+        // Arrange
+        $pack = MeetingPack::factory()->create();
+
+        // Act
+        $payments = $pack->payments;
+
+        // Assert
+        $this->assertInstanceOf(
+            Collection::class,
+            $payments
+        );
+        $this->assertTrue($payments->isEmpty());
     }
 
     public function test_scope_published_filters_only_published(): void

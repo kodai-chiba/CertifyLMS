@@ -13,6 +13,7 @@ use Tests\TestCase;
 /**
  * Fortify ログインフローの認証通過判定を検証する Feature テスト。
  * status=(in_progress|graduated) かつ正しいパスワードでのみ認証通過し、それ以外は共通エラーで弾くことを保証する。
+ * ログイン時のバリデーションメッセージが日本語で返されることも検証する。
  */
 class LoginTest extends TestCase
 {
@@ -107,6 +108,41 @@ class LoginTest extends TestCase
 
         $response->assertRedirect('/login');
         $response->assertSessionHasErrors('email');
+        $this->assertGuest();
+    }
+
+    public function test_empty_login_fields_return_japanese_validation_messages(): void
+    {
+        $response = $this->from('/login')->post('/login', [
+            'email' => '',
+            'password' => '',
+        ]);
+
+        $response->assertRedirect('/login');
+
+        $response->assertSessionHasErrors([
+            'email' => 'メールアドレス を入力してください。',
+            'password' => 'パスワード を入力してください。',
+        ]);
+
+        $this->assertGuest();
+    }
+
+    public function test_missing_password_returns_japanese_validation_message(): void
+    {
+        $response = $this->from('/login')->post('/login', [
+            'email' => 'login@example.test',
+            'password' => '',
+        ]);
+
+        $response->assertRedirect('/login');
+
+        $response->assertSessionHasErrors([
+            'password' => 'パスワード を入力してください。',
+        ]);
+
+        $response->assertSessionDoesntHaveErrors('email');
+
         $this->assertGuest();
     }
 }
