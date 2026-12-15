@@ -18,7 +18,6 @@ use App\Models\Meeting;
 use App\Models\MeetingReminderDelivery;
 use App\Models\User;
 use App\Notifications\MeetingCanceledNotification;
-use App\Notifications\MeetingReminderNotification;
 use App\Notifications\MeetingReservedNotification;
 use App\Notifications\QaReplyReceivedNotification;
 use App\UseCases\Chat\StoreMessageAction;
@@ -47,20 +46,6 @@ class NotificationQueueIntegrationTest extends TestCase
             'queue.default' => 'database',
             'queue.connections.database.after_commit' => false,
         ]);
-    }
-
-    protected function tearDown(): void
-    {
-        try {
-            // UUID形式の通知IDを保持したままマイグレーションを
-            // ロールバックするとエラーになるため、テストで生成した
-            // 面談リマインダー通知を事前に削除する。
-            DB::table('notifications')
-                ->where('type', MeetingReminderNotification::class)
-                ->delete();
-        } finally {
-            parent::tearDown();
-        }
     }
 
     /**

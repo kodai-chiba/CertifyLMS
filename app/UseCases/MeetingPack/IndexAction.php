@@ -17,6 +17,7 @@ final class IndexAction
     {
         return MeetingPack::query()
             ->with(['createdBy', 'updatedBy'])
+            ->withCount('payments')
             ->when(
                 $keyword,
                 fn ($query) => $query->where('name', 'like', '%'.$keyword.'%')

@@ -25,6 +25,7 @@ class Payment extends Model
         'stripe_payment_intent_id',
         'status',
         'paid_at',
+        'expired_at',
     ];
 
     protected $casts = [
@@ -32,6 +33,7 @@ class Payment extends Model
         'quantity' => 'integer',
         'status' => PaymentStatus::class,
         'paid_at' => 'datetime',
+        'expired_at' => 'datetime',
     ];
 
     /**

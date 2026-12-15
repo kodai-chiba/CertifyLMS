@@ -13,6 +13,11 @@ final class ShowAction
         return $plan->load([
             'createdBy',
             'updatedBy',
+            'payments' => fn ($query) => $query
+                ->with('user')
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->limit(20),
         ]);
     }
 }

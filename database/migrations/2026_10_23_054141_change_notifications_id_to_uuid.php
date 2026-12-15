@@ -22,8 +22,7 @@ return new class extends Migration
      */
     public function down(): void
     {
-        DB::statement(
-            'ALTER TABLE notifications MODIFY COLUMN id CHAR(26) NOT NULL'
-        );
+        // 初期マイグレーションで通知IDはUUID（CHAR(36)）として定義されている。
+        // 既存の通知データを保持するため、ロールバック時もCHAR(36)を維持する。
     }
 };

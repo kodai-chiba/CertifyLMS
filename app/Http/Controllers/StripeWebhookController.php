@@ -102,10 +102,10 @@ class StripeWebhookController extends Controller
             }
 
             // 決済完了・期限切れ後は状態を変更しない。
-            if (in_array($payment->status, [
-                PaymentStatus::Paid,
-                PaymentStatus::Canceled,
-            ], true)) {
+            if (
+                $payment->status === PaymentStatus::Succeeded
+                || $payment->expired_at !== null
+            ) {
                 return $payment;
             }
 
@@ -130,7 +130,7 @@ class StripeWebhookController extends Controller
                 }
 
                 $payment->update([
-                    'status' => PaymentStatus::Paid,
+                    'status' => PaymentStatus::Succeeded,
                     'stripe_payment_intent_id' => $paymentIntentId,
                     'paid_at' => now(),
                 ]);
@@ -148,13 +148,11 @@ class StripeWebhookController extends Controller
             }
 
             // 決済失敗・期限切れは面談回数を付与しない。
-            $status = match ($event->type) {
-                'checkout.session.async_payment_failed' => PaymentStatus::Failed,
-                'checkout.session.expired' => PaymentStatus::Canceled,
-            };
-
             $payment->update([
-                'status' => $status,
+                'status' => PaymentStatus::Fail,
+                'expired_at' => $event->type === 'checkout.session.expired'
+                    ? now()
+                    : null,
             ]);
 
             return $payment;

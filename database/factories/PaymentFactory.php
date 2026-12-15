@@ -34,6 +34,7 @@ class PaymentFactory extends Factory
             'stripe_payment_intent_id' => null,
             'status' => PaymentStatus::Pending,
             'paid_at' => null,
+            'expired_at' => null,
         ];
     }
 
@@ -44,8 +45,9 @@ class PaymentFactory extends Factory
     {
         return $this->state(fn (array $attributes): array => [
             'stripe_payment_intent_id' => 'pi_test_'.Str::random(32),
-            'status' => PaymentStatus::Paid,
+            'status' => PaymentStatus::Succeeded,
             'paid_at' => now(),
+            'expired_at' => null,
         ]);
     }
 
@@ -55,17 +57,29 @@ class PaymentFactory extends Factory
     public function failed(): static
     {
         return $this->state(fn (array $attributes): array => [
-            'status' => PaymentStatus::Failed,
+            'status' => PaymentStatus::Fail,
+            'expired_at' => null,
         ]);
     }
 
     /**
-     * キャンセル状態。
+     * 決済期限切れ状態。
      */
-    public function canceled(): static
+    public function expired(): static
     {
         return $this->state(fn (array $attributes): array => [
-            'status' => PaymentStatus::Canceled,
+            'status' => PaymentStatus::Fail,
+            'expired_at' => now(),
+        ]);
+    }
+
+    /**
+     * 返金状態。
+     */
+    public function refunded(): static
+    {
+        return $this->paid()->state(fn (array $attributes): array => [
+            'status' => PaymentStatus::Refunded,
         ]);
     }
 }

@@ -61,7 +61,7 @@ class StripeWebhookTest extends TestCase
 
         $payment->refresh();
 
-        $this->assertSame(PaymentStatus::Paid, $payment->status);
+        $this->assertSame(PaymentStatus::Succeeded, $payment->status);
         $this->assertNotNull($payment->paid_at);
         $this->assertSame(
             'pi_test_123',
@@ -118,7 +118,7 @@ class StripeWebhookTest extends TestCase
         $payment->refresh();
 
         $this->assertSame(
-            PaymentStatus::Paid,
+            PaymentStatus::Succeeded,
             $payment->status
         );
 
@@ -139,7 +139,7 @@ class StripeWebhookTest extends TestCase
         $payment->refresh();
 
         $this->assertSame(
-            PaymentStatus::Paid,
+            PaymentStatus::Succeeded,
             $payment->status
         );
 
@@ -340,7 +340,7 @@ class StripeWebhookTest extends TestCase
         )->assertOk();
 
         $this->assertSame(
-            PaymentStatus::Paid,
+            PaymentStatus::Succeeded,
             $payment->fresh()->status
         );
 
@@ -360,10 +360,15 @@ class StripeWebhookTest extends TestCase
             'checkout.session.async_payment_failed'
         )->assertOk();
 
+        $payment->refresh();
+
         $this->assertSame(
-            PaymentStatus::Failed,
-            $payment->fresh()->status
+            PaymentStatus::Fail,
+            $payment->status
         );
+
+        $this->assertNull($payment->expired_at);
+        $this->assertNull($payment->paid_at);
 
         $this->assertSame(
             0,
@@ -371,7 +376,7 @@ class StripeWebhookTest extends TestCase
         );
     }
 
-    public function test_expired_checkout_is_canceled_without_quota(): void
+    public function test_expired_checkout_is_failed_without_quota(): void
     {
         $payment = Payment::factory()->create();
 
@@ -380,10 +385,15 @@ class StripeWebhookTest extends TestCase
             'checkout.session.expired'
         )->assertOk();
 
+        $payment->refresh();
+
         $this->assertSame(
-            PaymentStatus::Canceled,
-            $payment->fresh()->status
+            PaymentStatus::Fail,
+            $payment->status
         );
+
+        $this->assertNotNull($payment->expired_at);
+        $this->assertNull($payment->paid_at);
 
         $this->assertSame(
             0,
@@ -408,10 +418,16 @@ class StripeWebhookTest extends TestCase
             'checkout.session.expired'
         )->assertOk();
 
+        $payment->refresh();
+
         $this->assertSame(
-            PaymentStatus::Canceled,
-            $payment->fresh()->status
+            PaymentStatus::Fail,
+            $payment->status
         );
+
+        $this->assertNotNull($payment->expired_at);
+
+        $expiredAt = $payment->expired_at->toDateTimeString();
 
         // 期限切れ後に成功Webhookが届いた場合を検証する。
         $session['payment_status'] = 'paid';
@@ -421,11 +437,20 @@ class StripeWebhookTest extends TestCase
             'checkout.session.completed'
         )->assertOk();
 
-        // CanceledからPaidへ変更されないことを確認する。
+        $payment->refresh();
+
+        // 期限切れによるFailからSucceededへ変更されないことを確認する。
         $this->assertSame(
-            PaymentStatus::Canceled,
-            $payment->fresh()->status
+            PaymentStatus::Fail,
+            $payment->status
         );
+
+        $this->assertSame(
+            $expiredAt,
+            $payment->expired_at->toDateTimeString()
+        );
+
+        $this->assertNull($payment->paid_at);
 
         // 面談回数が付与されないことを確認する。
         $this->assertSame(
@@ -450,7 +475,7 @@ class StripeWebhookTest extends TestCase
         )->assertOk();
 
         $this->assertSame(
-            PaymentStatus::Paid,
+            PaymentStatus::Succeeded,
             $payment->fresh()->status
         );
 
@@ -473,19 +498,136 @@ class StripeWebhookTest extends TestCase
             'checkout.session.async_payment_failed'
         )->assertOk();
 
+        $payment->refresh();
+
         $this->assertSame(
-            PaymentStatus::Failed,
-            $payment->fresh()->status
+            PaymentStatus::Fail,
+            $payment->status
         );
+
+        $this->assertNull($payment->expired_at);
 
         $this->sendWebhook(
             $session,
             'checkout.session.async_payment_succeeded'
         )->assertOk();
 
+        $payment->refresh();
+
         $this->assertSame(
-            PaymentStatus::Paid,
-            $payment->fresh()->status
+            PaymentStatus::Succeeded,
+            $payment->status
+        );
+
+        $this->assertNull($payment->expired_at);
+        $this->assertNotNull($payment->paid_at);
+
+        $this->assertSame(
+            1,
+            $this->purchasedTransactionCount($payment)
+        );
+    }
+
+    /**
+     * 期限切れ通知が再送されても期限切れ日時を変更しない。
+     */
+    public function test_duplicate_expired_webhook_does_not_change_expired_at(): void
+    {
+        $payment = Payment::factory()->create();
+
+        $session = $this->checkoutSession($payment, 'unpaid');
+
+        $this->sendWebhook(
+            $session,
+            'checkout.session.expired'
+        )->assertOk();
+
+        $payment->refresh();
+
+        $this->assertSame(
+            PaymentStatus::Fail,
+            $payment->status
+        );
+
+        $this->assertNotNull($payment->expired_at);
+
+        $expiredAt = $payment->expired_at->toDateTimeString();
+
+        // 初回処理と再送処理の日時を区別する。
+        $this->travel(1)->minutes();
+
+        try {
+            $this->sendWebhook(
+                $session,
+                'checkout.session.expired'
+            )->assertOk();
+
+            $payment->refresh();
+
+            $this->assertSame(
+                PaymentStatus::Fail,
+                $payment->status
+            );
+
+            $this->assertSame(
+                $expiredAt,
+                $payment->expired_at->toDateTimeString()
+            );
+
+            $this->assertNull($payment->paid_at);
+
+            $this->assertSame(
+                0,
+                $this->purchasedTransactionCount($payment)
+            );
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    /**
+     * 決済完了後に期限切れ通知が届いても決済完了状態を維持する。
+     */
+    public function test_expired_event_does_not_override_paid_payment(): void
+    {
+        $payment = Payment::factory()->create([
+            'quantity' => 3,
+        ]);
+
+        $session = $this->checkoutSession($payment);
+
+        $this->sendWebhook($session)->assertOk();
+
+        $payment->refresh();
+
+        $this->assertSame(
+            PaymentStatus::Succeeded,
+            $payment->status
+        );
+
+        $this->assertNotNull($payment->paid_at);
+
+        $paidAt = $payment->paid_at->toDateTimeString();
+
+        $session['payment_status'] = 'unpaid';
+
+        $this->sendWebhook(
+            $session,
+            'checkout.session.expired'
+        )->assertOk();
+
+        $payment->refresh();
+
+        $this->assertSame(
+            PaymentStatus::Succeeded,
+            $payment->status
+        );
+
+        $this->assertNull($payment->expired_at);
+
+        $this->assertSame(
+            $paidAt,
+            $payment->paid_at->toDateTimeString()
         );
 
         $this->assertSame(
