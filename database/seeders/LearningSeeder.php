@@ -146,17 +146,33 @@ final class LearningSeeder extends Seeder
             return;
         }
 
+        $now = now()->startOfSecond();
+        $todayStart = $now->copy()->startOfDay();
+
         foreach (range(0, $days - 1) as $daysAgo) {
             $section = $sections->get($daysAgo % $sections->count());
             // 連続は保ちつつ草の濃淡が出るよう学習時間をばらつかせる (lv1 中心の薄め分布)
             $durationSeconds = $this->randomStudyMinutes() * 60;
+            $startedAt = $now->copy()->subDays($daysAgo)->setTime(20, 0);
+            $endedAt = $startedAt->copy()->addSeconds($durationSeconds);
+
+            // 当日分は未来日時にならないよう補正し、当日の学習活動日を維持する。
+            if ($daysAgo === 0 && $endedAt->gt($now)) {
+                $endedAt = $now->copy();
+                $durationSeconds = min(
+                    $durationSeconds,
+                    (int) $todayStart->diffInSeconds($endedAt)
+                );
+                $startedAt = $endedAt->copy()->subSeconds($durationSeconds);
+            }
+
             LearningSession::factory()
                 ->forUser($enrollment->user)
                 ->forEnrollment($enrollment)
                 ->forSection($section)
                 ->state([
-                    'started_at' => now()->subDays($daysAgo)->setTime(20, 0),
-                    'ended_at' => now()->subDays($daysAgo)->setTime(20, 0)->addSeconds($durationSeconds),
+                    'started_at' => $startedAt,
+                    'ended_at' => $endedAt,
                     'duration_seconds' => $durationSeconds,
                     'auto_closed' => false,
                 ])
